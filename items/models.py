@@ -17,17 +17,6 @@ class ItemType(models.TextChoices):
     WEAPON = ("weapon", "Weapon")
     WONDROUS = ("wondrous", "Wondrous Item")
 
-class RollType(models.TextChoices):
-    ALCHEMY = ("alchemy", "Alchemy")
-    ARCANA = ("arcana", "Arcana")
-    DUNGEONEERING = ("dungeoneering", "Dungeoneering")
-    HISTORY = ("history", "History")
-    INSIGHT = ("insight", "Insight")
-    NATURE = ("nature", "Nature")
-    PERCEPTION = ("perception", "Perception")
-    TRAPPING = ("trapping", "Trapping")
-    # add more as needed
-
 class StackingRule(models.TextChoices):
     ITEM_BONUS = ("item_bonus", "Item Bonus")
     ENHANCEMENT_BONUS = ("enhancement_bonus", "Enhancement Bonus")
@@ -42,8 +31,9 @@ class ModifierType(models.TextChoices):
 
 
 class Item(models.Model):
-    name = models.CharField(max_length=100, unique=True)
-    slug = models.SlugField(max_length=100, unique=True, blank=True)
+    name = models.CharField(max_length=100)
+    slug = models.SlugField(max_length=100, blank=True)
+    system = models.ForeignKey("campaigns.GameSystem", on_delete=models.CASCADE, related_name="items")
     description = models.TextField(blank=True)
     item_type = models.CharField(choices=ItemType.choices, max_length=20, default=ItemType.WONDROUS)
     is_two_handed = models.BooleanField(default=False)
@@ -64,11 +54,17 @@ class Item(models.Model):
         self.full_clean()
         super().save(*args, **kwargs)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["system", "name"], name="unique_item_name_per_system"),
+            models.UniqueConstraint(fields=["system", "slug"], name="unique_item_slug_per_system"),
+        ]
+
 class ItemModifier(models.Model):
     applies_to_party = models.BooleanField(default=False)
     item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="modifiers")
     bonus_value = models.SmallIntegerField()  # allow negatives if you ever want
-    roll_type = models.CharField(max_length=20, choices=RollType.choices)
+    roll_type = models.ForeignKey("characters.StatDefinition", on_delete=models.PROTECT, related_name="item_modifiers")
     stacking_rule = models.CharField(max_length=20, choices=StackingRule.choices, default=StackingRule.ITEM_BONUS)
     modifier_type = models.CharField(max_length=20, choices=ModifierType.choices, default=ModifierType.FLAT)
     required_biome = models.ForeignKey("reagents.Biome", on_delete=models.PROTECT, null=True, blank=True, related_name="restricted_modifiers")

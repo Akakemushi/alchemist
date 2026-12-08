@@ -29,111 +29,18 @@
                 {% if form.campaign.errors %}<ul class="form-errors">{% for e in form.campaign.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
             </div>
             <div class="form-group">
+                <label for="{{ form.level.id_for_label }}">{{ form.level.label }}</label>
+                {{ form.level }}
+                {% if form.level.errors %}<ul class="form-errors">{% for e in form.level.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+            </div>
+            <div class="form-group">
                 <label for="{{ form.image.id_for_label }}">{{ form.image.label }}</label>
                 {{ form.image }}
                 {% if form.image.errors %}<ul class="form-errors">{% for e in form.image.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
             </div>
-        </div>
-
-        {# ── Ability Scores ── #}
-        <div class="stats-section">
-            <h3>Ability Scores</h3>
-            <div class="stats-grid">
-                <div class="form-group">
-                    <label for="{{ form.level.id_for_label }}">{{ form.level.label }}</label>
-                    {{ form.level }}
-                    {% if form.level.errors %}<ul class="form-errors">{% for e in form.level.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.strength.id_for_label }}">{{ form.strength.label }}</label>
-                    {{ form.strength }}
-                    {% if form.strength.errors %}<ul class="form-errors">{% for e in form.strength.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.constitution.id_for_label }}">{{ form.constitution.label }}</label>
-                    {{ form.constitution }}
-                    {% if form.constitution.errors %}<ul class="form-errors">{% for e in form.constitution.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.dexterity.id_for_label }}">{{ form.dexterity.label }}</label>
-                    {{ form.dexterity }}
-                    {% if form.dexterity.errors %}<ul class="form-errors">{% for e in form.dexterity.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.intelligence.id_for_label }}">{{ form.intelligence.label }}</label>
-                    {{ form.intelligence }}
-                    {% if form.intelligence.errors %}<ul class="form-errors">{% for e in form.intelligence.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.wisdom.id_for_label }}">{{ form.wisdom.label }}</label>
-                    {{ form.wisdom }}
-                    {% if form.wisdom.errors %}<ul class="form-errors">{% for e in form.wisdom.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.charisma.id_for_label }}">{{ form.charisma.label }}</label>
-                    {{ form.charisma }}
-                    {% if form.charisma.errors %}<ul class="form-errors">{% for e in form.charisma.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-            </div>
-        </div>
-
-        {# ── Skill Bonuses ── #}
-        <div class="stats-section">
-            <h3>Skill Bonuses</h3>
-            <div class="stats-grid">
-                <div class="form-group">
-                    <label for="{{ form.alchemy_bonus.id_for_label }}">{{ form.alchemy_bonus.label }}</label>
-                    {{ form.alchemy_bonus }}
-                    {% if form.alchemy_bonus.errors %}<ul class="form-errors">{% for e in form.alchemy_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.arcana_bonus.id_for_label }}">{{ form.arcana_bonus.label }}</label>
-                    {{ form.arcana_bonus }}
-                    {% if form.arcana_bonus.errors %}<ul class="form-errors">{% for e in form.arcana_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.dungeoneering_bonus.id_for_label }}">{{ form.dungeoneering_bonus.label }}</label>
-                    {{ form.dungeoneering_bonus }}
-                    {% if form.dungeoneering_bonus.errors %}<ul class="form-errors">{% for e in form.dungeoneering_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.history_bonus.id_for_label }}">{{ form.history_bonus.label }}</label>
-                    {{ form.history_bonus }}
-                    {% if form.history_bonus.errors %}<ul class="form-errors">{% for e in form.history_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.insight_bonus.id_for_label }}">{{ form.insight_bonus.label }}</label>
-                    {{ form.insight_bonus }}
-                    {% if form.insight_bonus.errors %}<ul class="form-errors">{% for e in form.insight_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.nature_bonus.id_for_label }}">{{ form.nature_bonus.label }}</label>
-                    {{ form.nature_bonus }}
-                    {% if form.nature_bonus.errors %}<ul class="form-errors">{% for e in form.nature_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-                <div class="form-group">
-                    <label for="{{ form.perception_bonus.id_for_label }}">{{ form.perception_bonus.label }}</label>
-                    {{ form.perception_bonus }}
-                    {% if form.perception_bonus.errors %}<ul class="form-errors">{% for e in form.perception_bonus.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-                </div>
-            </div>
-        </div>
-
-        {# ── Special Senses ── #}
-        <div class="stats-section">
-            <h3>Special Senses</h3>
-            <div class="form-check">
-                {{ form.has_darkvision }}
-                <label for="{{ form.has_darkvision.id_for_label }}">Darkvision</label>
-            </div>
-            <div class="form-check">
-                {{ form.has_lowlightvision }}
-                <label for="{{ form.has_lowlightvision.id_for_label }}">Low-light Vision</label>
-            </div>
-            <div class="form-check">
-                {{ form.has_tremorsense }}
-                <label for="{{ form.has_tremorsense.id_for_label }}">Tremorsense</label>
-            </div>
+            <p style="font-family:var(--font-sans); font-size:0.82rem; color:var(--text-muted);">
+                Ability scores, skills, and traits are filled in after the character is created and placed in a campaign — edit the character to set them.
+            </p>
         </div>
 
         {% if form.non_field_errors %}

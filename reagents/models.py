@@ -36,8 +36,6 @@ class Reagent(models.Model):
     upv = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(9)])
     rpv = models.PositiveSmallIntegerField(validators=[MinValueValidator(2), MaxValueValidator(10)])
     description = models.TextField(blank=True, null=True)
-    search_dc = models.PositiveSmallIntegerField(blank=True, null=True, validators=[MinValueValidator(1), MaxValueValidator(60)])
-    refine_dc = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(60)])
     cluster_dice_count = models.PositiveSmallIntegerField(blank=True, null=True, validators=[MinValueValidator(1), MaxValueValidator(10)])
     cluster_dice_sides = models.PositiveSmallIntegerField(
         blank=True,
@@ -100,6 +98,27 @@ class Reagent(models.Model):
             ),
         ]
 
+class ReagentStatBlock(models.Model):
+    """
+    Per-system mechanical data for a reagent (search/refine DCs). Reagent
+    itself (name, description, image, upv/rpv, category, rarity, booleans,
+    biome membership) stays shared across every system; only the DC balance
+    is system-specific.
+    """
+    reagent = models.ForeignKey(Reagent, on_delete=models.CASCADE, related_name="stat_blocks")
+    system = models.ForeignKey("campaigns.GameSystem", on_delete=models.CASCADE, related_name="reagent_stat_blocks")
+    search_dc = models.PositiveSmallIntegerField(blank=True, null=True, validators=[MinValueValidator(1), MaxValueValidator(60)])
+    refine_dc = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(60)])
+
+    def __str__(self):
+        return f"{self.reagent} ({self.system})"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["reagent", "system"], name="unique_stat_block_per_system"),
+        ]
+
+
 class BiomeName(models.TextChoices):
     DESERT      = ("desert",      "Desert")
     FOREST      = ("forest",      "Forest")
@@ -139,17 +158,22 @@ class Biome(models.Model):
         super().save(*args, **kwargs)
     
 class PotionEffect(models.Model):
-    name = models.CharField(max_length=50, unique=True)
-    slug = models.SlugField(max_length=50, unique=True, blank=True)
+    name = models.CharField(max_length=50)
+    slug = models.SlugField(max_length=50, blank=True)
+    system = models.ForeignKey("campaigns.GameSystem", on_delete=models.CASCADE, related_name="potion_effects")
     reagents = models.ManyToManyField(Reagent, related_name="potion_effects")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return self.name
-    
+
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["system", "name"], name="unique_effect_name_per_system"),
+            models.UniqueConstraint(fields=["system", "slug"], name="unique_effect_slug_per_system"),
+        ]
 
     def save(self, *args, **kwargs):
         if not self.slug:

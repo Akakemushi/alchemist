@@ -1,0 +1,191 @@
+MULTI-SYSTEM ARCHITECTURE (4e/5e and beyond)
+==============================================
+
+Goal: let a campaign be created against any supported RPG system (currently
+D&D 4e, soon 5e, possibly others later — e.g. a hypothetical Fallout tabletop
+game was used as a stress test while designing this). This document is the
+agreed architecture from planning discussion, written down before touching
+any code. It does NOT decide any 5e numbers, DCs, effects, or formulas —
+those are explicitly left for later, by hand. What it does decide is where
+the seams go so that filling in a new system is mostly data entry plus one
+small code module, not a redesign.
+
+The whole thing rests on two mechanisms, reused everywhere this problem
+comes up:
+  1. A `system` FK on anything that's DATA that varies by system (DC values,
+     effects, items, character stats/traits).
+  2. A per-system "rules module" for anything that's LOGIC/FORMULA that
+     varies by system (how a check result becomes an outcome).
+
+Everything below is one or the other of those two ideas, applied repeatedly.
+
+
+GAMESYSTEM & CAMPAIGN
+---------------------
+New model `GameSystem` (likely in the `campaigns` app): `name`, `slug`.
+Seeded rows: "D&D 4e", "D&D 5e" (5e row exists so it can be selected and
+built toward, even before its rules module/data are filled in).
+
+`Campaign` gains a required `system` FK to `GameSystem`. Chosen once at
+creation time (the campaign-create form gets a dropdown sourced from
+`GameSystem.objects.all()`), and LOCKED PERMANENTLY after that — never
+editable. Switching systems mid-campaign would orphan existing character
+stats, discovered knowledge, and DC balance, so this is a one-way choice by
+design, not an oversight.
+
+Rollout: a migration creates the "D&D 4e" `GameSystem` row and backfills
+every existing `Campaign.system` to it, since all current data is implicitly
+4e.
+
+
+REAGENTS, EFFECTS, ITEMS — WHAT'S SHARED VS SYSTEM-SCOPED
+-----------------------------------------------------------
+Physical/flavor data that doesn't change just because the table switched
+rulesets stays exactly as it is today, shared across every system:
+`Reagent` (name, slug, description, image, upv, rpv, category, rarity,
+poisonous, vibration, light_source, cluster dice), `Category`, `Rarity`,
+`Biome` (including biome dice).
+
+Mechanical data that's inherently tied to one ruleset's balance gets pulled
+out into new system-scoped rows:
+
+  - New model `ReagentStatBlock`: `reagent` FK, `system` FK, `search_dc`,
+    `refine_dc`. Unique per (reagent, system). `Reagent.search_dc`/
+    `refine_dc` fields are removed; a migration moves their current values
+    into `ReagentStatBlock` rows under the "D&D 4e" system.
+
+  - `PotionEffect` gains a required `system` FK (not a join table — a 5e
+    effect is a new row, not a shared/reused one, since effects are being
+    redesigned wholesale per system). `PotionEffectLevel` is unaffected
+    (it already FKs to `PotionEffect`, so it inherits the scoping for free).
+    Existing rows get backfilled to "D&D 4e".
+
+  - `Item` (in the `items` app) gets the same treatment as `PotionEffect`:
+    a required `system` FK, existing rows backfilled to "D&D 4e". Items are
+    NOT treated like reagents (one shared catalog) because a magic item's
+    design is normally bespoke per edition even when the flavor name
+    matches — there's no obvious shared "physical noun" the way a reagent's
+    ingredient identity is edition-agnostic.
+
+  - `ItemModifier.roll_type` stops being a hardcoded `RollType` enum and
+    becomes a FK to `StatDefinition` (see CHARACTER STATS below) instead —
+    "which skill does this item boost" needs to be able to point at
+    whatever skill list the target system actually has, not a fixed list
+    baked into Python.
+
+Models that FK into `Reagent`/`PotionEffect`/`Item` today (the knowledge app's
+five models, inventory's `ReagentSample`/`ProcessedReagent`/`PotionBatch`/
+`InventoryItem`) do NOT need their FK shapes changed at all. A campaign's
+locked `system` transitively determines which `PotionEffect`/`Item`/
+`ReagentStatBlock` rows are ever reachable from it; the only required change
+at that layer is filtering querysets/forms by `campaign.system` wherever they
+currently show a global list.
+
+
+CHARACTERS — SHARED IDENTITY, DATA-DRIVEN STATS
+--------------------------------------------------
+`Character` was considered for a full per-system split (`Character4e`/
+`Character5e` as unrelated models), but that was rejected: six other models
+already FK directly into `characters.Character` (`EquippedItem`,
+`InventoryEntry`, and the knowledge app's five models). Splitting Character
+into unrelated classes would force duplicating all six per system, or
+genericizing their FKs — the opposite of "painless to add a system."
+
+Instead, `Character` stays ONE shared model, trimmed down to what's
+genuinely cross-system: `name`, `slug`, `campaign`, `home_campaign`,
+`owner`, `image`, `is_locked`, `level`, `lab_minutes`, `lab_time_unlimited`
+(the last two are this app's own invented alchemy mechanic, not a D&D rule,
+so they're unambiguously shared), timestamps.
+
+Everything that's actually a NUMBER tied to a ruleset — ability scores
+(STR/CON/DEX/INT/WIS/CHA in 4e/5e) and skill bonuses (Alchemy, Arcana,
+Dungeoneering, History, Insight, Nature, Perception, Trapping in 4e; a
+different list in 5e; a wholly different list like SPECIAL for a
+hypothetical non-D&D system) — moves OFF fixed columns entirely:
+
+  - New model `StatDefinition`: `system` FK, `name`, `slug`, `min_value`,
+    `max_value`, `sort_order`.
+  - New model `CharacterStat`: `character` FK, `stat_definition` FK,
+    `value`. Unique per (character, stat_definition).
+
+Adding a new system's entire stat block — six abilities plus however many
+skills, or a totally different count/shape of stats for a non-D&D system —
+is then pure data: seed the `StatDefinition` rows for that system. No
+migration, no new model class, ever.
+
+Boolean traits (`has_darkvision`, `has_lowlightvision`, `has_tremorsense`)
+get the identical treatment, for the same reason (a sci-fi system wouldn't
+have "darkvision" at all, it'd have its own trait vocabulary):
+
+  - New model `TraitDefinition`: `system` FK, `name`, `slug`.
+  - New model `CharacterTrait`: `character` FK, `trait_definition` FK.
+    Unique per (character, trait_definition). Presence of the row means the
+    character has that trait; there's no separate boolean value field.
+
+Rollout: a migration creates `StatDefinition`/`TraitDefinition` rows for
+"D&D 4e" matching the current fixed field list exactly, then migrates every
+existing `Character`'s ability/skill/sense field values into `CharacterStat`/
+`CharacterTrait` rows, then drops the old fixed columns.
+
+
+EXPEDITIONS & REFINING — THE RESOLUTION-LOGIC LAYER
+------------------------------------------------------
+`expedition_engine.py` (foraging) and the refining check in `views.py`
+(`_alchemy_check`) both hardcode two different kinds of system-specific
+things, and they need two different fixes:
+
+1. WHICH skill fills which role. The foraging minigame has a fixed 3-role
+   shape — confirmed as intentionally fixed, not swappable, since "any RPG
+   system worth its salt" supplies some form of a primary knowledge check,
+   an assist check, and a perception check:
+     - PRIMARY_FORAGE  (4e: Nature)
+     - ASSIST_FORAGE   (4e: Alchemy — bonuses the primary check)
+     - PERCEPTION      (4e: Perception — the per-item roll)
+   Refining adds a fourth role, kept separate from ASSIST_FORAGE even though
+   4e happens to use the same skill (Alchemy) for both, because a future
+   system might not:
+     - REFINE_CHECK    (4e: Alchemy)
+   The trait-based perception modifiers get their own small fixed role set:
+     - DETECT_VIBRATION, DARKVISION, LOW_LIGHT_VISION
+   These roles are CODE-defined (a small Python enum), not system data —
+   they describe what the algorithm itself structurally needs, not
+   something a new system invents.
+
+   New model `SystemSkillBinding`: `system` FK, `role` (choices from the
+   fixed role enum), `stat_definition` FK. Unique per (system, role). New
+   model `SystemTraitBinding`: same shape, for the three trait roles.
+   For "D&D 4e", these get seeded to point at the "Nature"/"Alchemy"/
+   "Perception" `StatDefinition` rows and the three trait `TraitDefinition`
+   rows created above — reproducing current behavior exactly, nothing
+   changes for existing 4e campaigns.
+
+2. HOW a result converts into an outcome. The actual formulas/tables —
+   `_nature_lookup`'s breakpoints, `_alchemy_to_nature_bonus`'s scaling, the
+   fake-DC formula's `level // 2`, and whatever ability-modifier + bonus
+   composition `_alchemy_check` uses for refining — are tuned to 4e's result
+   magnitudes (the user's own example: a 40+ check result is unremarkable in
+   4e, nearly unheard of in 5e). These become methods on a per-system
+   "rules module": one small Python module per system (e.g.
+   `campaigns/rules_engines/dnd4e.py`, later `dnd5e.py`), each implementing
+   a shared, narrow interface — the exact method signatures are a planning-
+   phase detail, but conceptually: a forage-result-to-outcome lookup, an
+   assist-bonus formula, a fake-DC formula, and a check-resolution method
+   for refining. A small registry maps `GameSystem.slug` → the matching
+   module. 4e's module is a direct, behavior-preserving port of the current
+   hardcoded functions; a 5e module gets written later, by hand, with 5e's
+   own numbers.
+
+`expedition_engine.py` and the refining view, once this lands, contain no
+hardcoded skill names and no hardcoded thresholds — they look up the active
+campaign's system, pull the right `CharacterStat` via the role binding, and
+hand results to that system's rules module for interpretation.
+
+
+WHAT THIS DOCUMENT IS NOT
+----------------------------
+No 5e DCs, no 5e effects (PotionEffect/PotionEffectLevel content), no 5e
+item designs, and no 5e formulas (forage lookup table, assist-bonus scaling,
+fake-DC formula, refining-check composition) are decided here. All of that
+is explicitly left for hand-authoring later, by the user, once the
+scaffolding above exists. This document only fixes where that content will
+live and how the app will reach it.

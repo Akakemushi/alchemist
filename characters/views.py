@@ -23,7 +23,7 @@ from .forms import (
     CharacterCreateForm, CharacterEditForm, CharacterCopyForm,
     CharacterMoveInForm, CharacterTransferForm,
 )
-from .models import Character
+from .models import Character, CharacterStat, CharacterTrait
 
 User = get_user_model()
 
@@ -84,28 +84,27 @@ def _deep_copy_character(original, new_owner, new_campaign, new_name):
         slug=slug,
         campaign=new_campaign,
         home_campaign=new_campaign,  # chains immediately if placed in a campaign, else None
+        system=new_campaign.system if new_campaign else original.system,  # carries the commitment even campaign-less
         owner=new_owner,
         level=original.level,
-        strength=original.strength,
-        constitution=original.constitution,
-        dexterity=original.dexterity,
-        intelligence=original.intelligence,
-        wisdom=original.wisdom,
-        charisma=original.charisma,
-        alchemy_bonus=original.alchemy_bonus,
-        arcana_bonus=original.arcana_bonus,
-        dungeoneering_bonus=original.dungeoneering_bonus,
-        history_bonus=original.history_bonus,
-        insight_bonus=original.insight_bonus,
-        nature_bonus=original.nature_bonus,
-        perception_bonus=original.perception_bonus,
-        has_darkvision=original.has_darkvision,
-        has_lowlightvision=original.has_lowlightvision,
-        has_tremorsense=original.has_tremorsense,
         image=original.image,
         is_locked=False,
     )
     new_char.save()
+
+    # ── Stats & traits ─────────────────────────────────────────
+    # Copied as-is regardless of whether new_campaign's system matches the
+    # original's — if it doesn't, the stat/trait rows just won't correspond
+    # to anything the new campaign's forms/engine look up (same as any other
+    # orphaned-system data), rather than silently dropping them.
+    for stat in original.stats.all():
+        CharacterStat.objects.create(
+            character=new_char, stat_definition=stat.stat_definition, value=stat.value,
+        )
+    for trait in original.traits.all():
+        CharacterTrait.objects.create(
+            character=new_char, trait_definition=trait.trait_definition,
+        )
 
     # ── Inventory ──────────────────────────────────────────────
     for entry in original.inventory_entries.select_related(
@@ -203,6 +202,7 @@ def character_create(request):
                 character.owner = request.user
                 character.campaign = campaign
                 character.home_campaign = campaign  # chains on first join; None if campaign-less
+                character.system = campaign.system if campaign else None  # commits on first join
                 character.slug = _available_slug(name, request.user, campaign)
                 character.is_locked = False
                 character.save()
@@ -240,6 +240,7 @@ def character_edit(request, pk):
                 if name != character.name:
                     char.slug = _available_slug(name, character.owner, character.campaign, exclude_pk=character.pk)
                 char.save()
+                form.save_stats_and_traits(char)
                 messages.success(request, f'"{char.name}" updated.')
                 return redirect(next_url)
     else:
@@ -257,7 +258,7 @@ def character_copy(request, pk):
     character = get_object_or_404(Character, pk=pk, owner=request.user)
 
     if request.method == 'POST':
-        form = CharacterCopyForm(request.POST, user=request.user)
+        form = CharacterCopyForm(request.POST, user=request.user, character=character)
         if form.is_valid():
             new_name = form.cleaned_data['name']
             target_campaign = form.cleaned_data.get('campaign')
@@ -271,7 +272,7 @@ def character_copy(request, pk):
                 messages.success(request, f'"{new_char.name}" created as a copy in {scope}.')
                 return redirect('character_list')
     else:
-        form = CharacterCopyForm(initial={'name': character.name}, user=request.user)
+        form = CharacterCopyForm(initial={'name': character.name}, user=request.user, character=character)
 
     return render(request, 'characters/character_copy.html', {
         'form': form,
@@ -318,8 +319,10 @@ def character_move(request, pk):
             'move_error': move_error,
         })
     else:
-        # Moving IN — unchained character: show campaign picker
-        form = CharacterMoveInForm(request.POST or None, user=request.user)
+        # Moving IN — unchained character: show campaign picker (narrowed to
+        # the character's committed system, if it has one yet — see
+        # Character.system)
+        form = CharacterMoveInForm(request.POST or None, user=request.user, character=character)
         if request.method == 'POST' and form.is_valid():
             target = form.cleaned_data['campaign']
             error = _name_conflict(character.name, target, request.user)
@@ -330,8 +333,9 @@ def character_move(request, pk):
                     character.knowledge_events.all().delete()  # purge logs from any prior campaign
                     character.campaign = target
                     character.home_campaign = target  # chains here for the first time
+                    character.system = target.system  # commits here if not already committed
                     character.slug = _available_slug(character.name, request.user, target, exclude_pk=character.pk)
-                    character.save(update_fields=['campaign', 'home_campaign', 'slug'])
+                    character.save(update_fields=['campaign', 'home_campaign', 'system', 'slug'])
                 messages.success(request, f'"{character.name}" moved into {target.name}.')
                 return redirect('character_list')
         return render(request, 'characters/character_move.html', {

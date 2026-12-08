@@ -8,6 +8,72 @@ class GameRole(models.TextChoices):
     GM     = "gm",     "GM"
     PLAYER = "player", "Player"
 
+class SkillRole(models.TextChoices):
+    """
+    Fixed roles the expedition/refining algorithms themselves need filled.
+    This set is code-defined (part of this app's own minigame structure),
+    not system data — a GameSystem says WHICH of its stats fills each role.
+    """
+    PRIMARY_FORAGE = ("primary_forage", "Primary Foraging Check")
+    ASSIST_FORAGE  = ("assist_forage",  "Foraging Assist Check")
+    PERCEPTION     = ("perception",     "Perception Check")
+    REFINE_ABILITY = ("refine_ability", "Refining Ability")
+    REFINE_SKILL   = ("refine_skill",   "Refining Skill")
+
+class TraitRole(models.TextChoices):
+    DETECT_VIBRATION = ("detect_vibration", "Detect Vibration")
+    DARKVISION       = ("darkvision",       "Darkvision")
+    LOW_LIGHT_VISION = ("low_light_vision", "Low-Light Vision")
+
+
+class GameSystem(models.Model):
+    name = models.CharField(max_length=50, unique=True)
+    slug = models.SlugField(max_length=50, unique=True, blank=True)
+    # Flat constant for the "crude"/basic refine action — not a formula (it
+    # doesn't vary by level or roll), so it's a plain field rather than a
+    # rules-engine method.
+    basic_refine_dc = models.PositiveSmallIntegerField(default=14)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = slugify(self.name)
+        super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ["name"]
+
+
+class SystemSkillBinding(models.Model):
+    system = models.ForeignKey(GameSystem, on_delete=models.CASCADE, related_name="skill_bindings")
+    role = models.CharField(max_length=20, choices=SkillRole.choices)
+    stat_definition = models.ForeignKey("characters.StatDefinition", on_delete=models.PROTECT, related_name="skill_bindings")
+
+    def __str__(self):
+        return f"{self.system}: {self.get_role_display()} -> {self.stat_definition.name}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["system", "role"], name="unique_skill_role_per_system"),
+        ]
+
+
+class SystemTraitBinding(models.Model):
+    system = models.ForeignKey(GameSystem, on_delete=models.CASCADE, related_name="trait_bindings")
+    role = models.CharField(max_length=20, choices=TraitRole.choices)
+    trait_definition = models.ForeignKey("characters.TraitDefinition", on_delete=models.PROTECT, related_name="trait_bindings")
+
+    def __str__(self):
+        return f"{self.system}: {self.get_role_display()} -> {self.trait_definition.name}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["system", "role"], name="unique_trait_role_per_system"),
+        ]
+
 class SearchMode(models.TextChoices):
     TOGETHER = ("together", "Together")
     SPLITUP  = ("splitup",  "Split Up")
@@ -27,6 +93,9 @@ class Campaign(models.Model):
     name = models.CharField(max_length=100, db_index=True)
     slug = models.SlugField(max_length=100, unique=True, blank=True)
     password = models.CharField(max_length=128, null=True, blank=True)  # Hashed; null = no password required.
+    # Chosen once at creation and never editable afterward — switching systems
+    # mid-campaign would orphan existing character stats/knowledge/DC balance.
+    system = models.ForeignKey(GameSystem, on_delete=models.PROTECT, related_name="campaigns")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, related_name="created_campaigns", null=True)
     billing_owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="billing_campaigns")
     subscription = models.ForeignKey("accounts.Subscription", on_delete=models.PROTECT, related_name="campaigns", null=True, blank=True)

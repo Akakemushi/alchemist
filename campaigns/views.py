@@ -1,5 +1,4 @@
 import json
-import random
 from urllib.parse import urlencode
 
 from django.contrib import messages
@@ -22,7 +21,9 @@ from knowledge.models import (
 )
 
 from items.models import Item
-from reagents.models import Biome, PotionEffect, PotionEffectLevel, Reagent
+from reagents.models import Biome, PotionEffect, PotionEffectLevel, Reagent, ReagentStatBlock
+
+from .rules_engines import get_engine, get_character_skill_value
 
 from .forms import (
     CampaignCreateForm,
@@ -36,7 +37,7 @@ from .forms import (
     TransferOwnershipForm,
     _name_taken_for_owner,
 )
-from .models import ApprovalStatus, Campaign, CampaignBan, CampaignMembership, Expedition, GameRole, Participation, PotionOutcome, PotionUseEvent
+from .models import ApprovalStatus, Campaign, CampaignBan, CampaignMembership, Expedition, GameRole, Participation, PotionOutcome, PotionUseEvent, SkillRole
 from .signals import _resolve_slug_for_no_campaign
 
 
@@ -59,6 +60,7 @@ def campaign_create(request):
             raw_password = form.cleaned_data.get('password') or None
             campaign = Campaign(
                 name=form.cleaned_data['name'],
+                system=form.cleaned_data['system'],
                 created_by=request.user,
                 billing_owner=request.user,
                 password=make_password(raw_password) if raw_password else None,
@@ -459,7 +461,7 @@ def campaign_play(request, slug, character_id):
                 return redirect(lab_redirect)
 
             roll, total = _alchemy_check(character)
-            dc = 14
+            dc = campaign.system.basic_refine_dc
             success = total >= dc
             true_reagent = sample.true_reagent
             source_biome = sample.found_biome
@@ -522,7 +524,8 @@ def campaign_play(request, slug, character_id):
                 return redirect(lab_redirect)
 
             reagent = pr.reagent
-            dc = reagent.refine_dc
+            stat_block = ReagentStatBlock.objects.filter(reagent=reagent, system=campaign.system).first()
+            dc = stat_block.refine_dc if stat_block else campaign.system.basic_refine_dc
             roll, total = _alchemy_check(character)
             success = total >= dc
 
@@ -862,8 +865,8 @@ def campaign_play(request, slug, character_id):
 
             qty = min(qty, min(10, base_entry.quantity, catalyst_entry.quantity))
 
-            base_effect_ids = set(base_reagent.potion_effects.values_list('id', flat=True))
-            catalyst_effect_ids = set(catalyst_reagent.potion_effects.values_list('id', flat=True))
+            base_effect_ids = set(base_reagent.potion_effects.filter(system=campaign.system).values_list('id', flat=True))
+            catalyst_effect_ids = set(catalyst_reagent.potion_effects.filter(system=campaign.system).values_list('id', flat=True))
             shared_effect_ids = base_effect_ids & catalyst_effect_ids
 
             char_base_eff_ids = set(
@@ -1575,10 +1578,12 @@ def expedition_detail(request, slug, character_id, expedition_id):
 
 
 def _alchemy_check(character):
-    """Roll a d20 + Intelligence modifier + alchemy_bonus. Returns (raw_roll, total)."""
-    roll = random.randint(1, 20)
-    int_mod = (character.intelligence - 10) // 2
-    return roll, roll + int_mod + character.alchemy_bonus
+    """Roll the refining check for this character's campaign system. Returns (raw_roll, total)."""
+    system = character.campaign.system
+    engine = get_engine(system)
+    ability_value = get_character_skill_value(character, system, SkillRole.REFINE_ABILITY)
+    skill_value = get_character_skill_value(character, system, SkillRole.REFINE_SKILL)
+    return engine.refine_check(ability_value, skill_value)
 
 
 def _fmt_lab_time(minutes):
@@ -1918,8 +1923,8 @@ def campaign_gm(request, slug):
             else:
                 reagent_a = get_object_or_404(Reagent, id=reagent_a_id)
                 reagent_b = get_object_or_404(Reagent, id=reagent_b_id)
-                base_eff_ids = set(reagent_a.potion_effects.values_list('id', flat=True))
-                cat_eff_ids  = set(reagent_b.potion_effects.values_list('id', flat=True))
+                base_eff_ids = set(reagent_a.potion_effects.filter(system=campaign.system).values_list('id', flat=True))
+                cat_eff_ids  = set(reagent_b.potion_effects.filter(system=campaign.system).values_list('id', flat=True))
                 shared_eff_ids = base_eff_ids & cat_eff_ids
                 pv_a = reagent_a.upv if state_a == State.CRUDE else reagent_a.rpv
                 pv_b = reagent_b.upv if state_b == State.CRUDE else reagent_b.rpv
@@ -1965,7 +1970,7 @@ def campaign_gm(request, slug):
             if not effect_ids:
                 messages.error(request, 'At least one effect must be selected.')
             else:
-                valid_effects = list(PotionEffect.objects.filter(id__in=effect_ids))
+                valid_effects = list(PotionEffect.objects.filter(id__in=effect_ids, system=campaign.system))
                 targets = list(Character.objects.filter(id__in=char_ids, campaign=campaign))
                 if not targets:
                     messages.error(request, 'No valid characters selected.')
@@ -1999,7 +2004,7 @@ def campaign_gm(request, slug):
                 qty = max(1, min(999, int(request.POST.get('qty', 1))))
             except (ValueError, TypeError):
                 qty = 1
-            item = get_object_or_404(Item, id=item_id) if item_id else None
+            item = get_object_or_404(Item, id=item_id, system=campaign.system) if item_id else None
             if not item:
                 messages.error(request, 'An item must be selected.')
             else:
@@ -2195,8 +2200,8 @@ def campaign_gm(request, slug):
 
     all_reagents       = list(Reagent.objects.order_by('name').values('id', 'name'))
     all_biomes         = list(Biome.objects.order_by('name').values('id', 'name'))
-    all_items          = list(Item.objects.order_by('name').values('id', 'name', 'item_type'))
-    all_potion_effects = list(PotionEffect.objects.order_by('name').values('id', 'name'))
+    all_items          = list(Item.objects.filter(system=campaign.system).order_by('name').values('id', 'name', 'item_type'))
+    all_potion_effects = list(PotionEffect.objects.filter(system=campaign.system).order_by('name').values('id', 'name'))
 
     # Mass distribution state preserved across POST-redirect-GET
     mass_char_ids  = request.GET.getlist('char_ids')          # list of str PKs

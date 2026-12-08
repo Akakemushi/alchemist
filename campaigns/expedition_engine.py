@@ -9,48 +9,27 @@ view can pass to messages or redirect without needing stored roll data.
 
 The results are intentionally limited to what was actually found: players have
 no way to know what they missed.
+
+The 3-role structure (a primary knowledge check, an assist check that bonuses
+it, a per-item perception roll) is this app's own fixed minigame design, not
+a D&D rule — every system supplies some stat for each role via
+SystemSkillBinding/SystemTraitBinding, and the actual conversion
+formulas/tables live in that system's rules engine (campaigns/rules_engines/).
 """
 
 import random
 from django.db import transaction
 from inventory.models import InventoryEntry, Kind, ReagentSample
+from reagents.models import ReagentStatBlock
+
+from .models import SkillRole, TraitRole
+from .rules_engines import get_engine, get_character_skill_value, character_has_trait
 
 
 # ── Dice helpers ──────────────────────────────────────────────────────────────
 
 def _roll(count, sides):
     return sum(random.randint(1, sides) for _ in range(count))
-
-
-# ── Part 1 helpers ────────────────────────────────────────────────────────────
-
-def _alchemy_to_nature_bonus(alchemy_result):
-    """Bonus to the follow-up Nature check from a given Alchemy check result."""
-    if alchemy_result < 10:
-        return 0
-    return 1 + (alchemy_result - 10) // 5
-
-
-def _nature_lookup(nature_result):
-    """Return (bonus_potentials, real_chance_pct) from the Nature check table."""
-    if nature_result <= -1:
-        return -1, 10
-    elif nature_result <= 19:
-        return 0, 20
-    elif nature_result <= 24:
-        return 1, 30
-    elif nature_result <= 29:
-        return 2, 40
-    elif nature_result <= 34:
-        return 3, 45
-    elif nature_result <= 39:
-        return 4, 50
-    elif nature_result <= 44:
-        return 5, 60
-    elif nature_result <= 49:
-        return 6, 65
-    else:
-        return 7, 70
 
 
 # ── Part 2 helpers ────────────────────────────────────────────────────────────
@@ -65,7 +44,7 @@ def _rarity_roll():
         return "Rare"
 
 
-def _generate_potentials(biome_display, by_rarity, real_chance_pct, leader_level):
+def _generate_potentials(biome_display, by_rarity, real_chance_pct, leader_level, stat_blocks, engine):
     """
     Generate and return one potential item.
 
@@ -98,12 +77,14 @@ def _generate_potentials(biome_display, by_rarity, real_chance_pct, leader_level
                 if reagent.cluster_dice_count and reagent.cluster_dice_sides
                 else 1
             )
+            stat_block = stat_blocks.get(reagent.pk)
+            search_dc = stat_block.search_dc if stat_block and stat_block.search_dc else 10
             return {
                 "is_real": True,
                 "reagent": reagent,
                 "category": reagent.category.name,
                 "description": reagent.description or "",
-                "search_dc": reagent.search_dc or 10,
+                "search_dc": search_dc,
                 "quantity": quantity,
                 "is_luminous": reagent.light_source,
                 "vibration": reagent.vibration,
@@ -114,7 +95,7 @@ def _generate_potentials(biome_display, by_rarity, real_chance_pct, leader_level
     # Dud / false positive
     category, description = sen_gen(biome_display, random.randint(1, 40))
     quantity = _roll(1, random.choice([4, 6]))
-    fake_dc = 10 + (leader_level // 2) + random.randint(1, 10)
+    fake_dc = engine.fake_dc_base(leader_level) + random.randint(1, 10)
     return {
         "is_real": False,
         "reagent": None,
@@ -129,7 +110,7 @@ def _generate_potentials(biome_display, by_rarity, real_chance_pct, leader_level
 
 # ── Part 3 helpers ────────────────────────────────────────────────────────────
 
-def _perception_mod(character, potential, expedition):
+def _perception_mod(character, potential, expedition, system):
     """
     Flat modifier to a character's perception roll for one potential item,
     based on expedition settings.
@@ -139,7 +120,7 @@ def _perception_mod(character, potential, expedition):
     mod = 0
 
     if potential["vibration"]:
-        if character.has_tremorsense:
+        if character_has_trait(character, system, TraitRole.DETECT_VIBRATION):
             mod += 5
 
     if expedition.search_speed == SearchSpeed.RUSH:
@@ -155,9 +136,9 @@ def _perception_mod(character, potential, expedition):
 
     if expedition.search_at_night:
         luminous = potential["is_luminous"]
-        if character.has_darkvision:
+        if character_has_trait(character, system, TraitRole.DARKVISION):
             pass                         # no modifier
-        elif character.has_lowlightvision:
+        elif character_has_trait(character, system, TraitRole.LOW_LIGHT_VISION):
             mod += 3 if luminous else -3
         else:
             mod += 10 if luminous else -10
@@ -165,12 +146,13 @@ def _perception_mod(character, potential, expedition):
     return mod
 
 
-def _attempt(character, potential, expedition):
+def _attempt(character, potential, expedition, system, engine):
     """
     Roll one perception check.  Returns (success: bool, total: int).
     """
-    d20 = random.randint(1, 20)
-    total = d20 + character.perception_bonus + _perception_mod(character, potential, expedition)
+    bonus = get_character_skill_value(character, system, SkillRole.PERCEPTION)
+    bonus += _perception_mod(character, potential, expedition, system)
+    total = engine.skill_check(bonus)
     return total >= potential["search_dc"], total
 
 
@@ -194,7 +176,7 @@ def _award(character, potential, biome, expedition):
 
 # ── Cycle ─────────────────────────────────────────────────────────────────────
 
-def _run_cycle(expedition, all_characters, by_rarity, biome, biome_display):
+def _run_cycle(expedition, all_characters, by_rarity, biome, biome_display, stat_blocks, system, engine):
     """Run one full foraging cycle (Parts 1–3)."""
     from campaigns.models import SearchMode
 
@@ -203,22 +185,20 @@ def _run_cycle(expedition, all_characters, by_rarity, biome, biome_display):
     # ── Part 1 ───────────────────────────────────────────────────────────────
     biome_roll = _roll(biome.biome_dice_count, biome.biome_dice_sides)
 
-    alchemy_result = random.randint(1, 20) + leader.alchemy_bonus
-    nature_bonus_from_alchemy = _alchemy_to_nature_bonus(alchemy_result)
-    targeted_bonus = 5 if expedition.target_reagent_id else 0
-    nature_result = (
-        random.randint(1, 20)
-        + leader.nature_bonus
-        + nature_bonus_from_alchemy
-        + targeted_bonus
-    )
+    assist_bonus_value = get_character_skill_value(leader, system, SkillRole.ASSIST_FORAGE)
+    assist_result = engine.skill_check(assist_bonus_value)
+    assist_result_bonus = engine.assist_bonus(assist_result)
 
-    bonus_potentials, real_chance_pct = _nature_lookup(nature_result)
+    targeted_bonus = 5 if expedition.target_reagent_id else 0
+    primary_bonus_value = get_character_skill_value(leader, system, SkillRole.PRIMARY_FORAGE)
+    primary_result = engine.skill_check(primary_bonus_value) + assist_result_bonus + targeted_bonus
+
+    bonus_potentials, real_chance_pct = engine.forage_lookup(primary_result)
     total_potentials = max(0, biome_roll + bonus_potentials)
 
     # ── Part 2 ───────────────────────────────────────────────────────────────
     potentials = [
-        _generate_potentials(biome_display, by_rarity, real_chance_pct, leader.level)
+        _generate_potentials(biome_display, by_rarity, real_chance_pct, leader.level, stat_blocks, engine)
         for _ in range(total_potentials)
     ]
 
@@ -230,7 +210,7 @@ def _run_cycle(expedition, all_characters, by_rarity, biome, biome_display):
             shuffled = list(all_characters)
             random.shuffle(shuffled)
             for char in shuffled:
-                success, _ = _attempt(char, pot, expedition)
+                success, _ = _attempt(char, pot, expedition, system, engine)
                 if success:
                     _award(char, pot, biome, expedition)
                     break  # item found; no further rolls needed
@@ -240,7 +220,7 @@ def _run_cycle(expedition, all_characters, by_rarity, biome, biome_display):
         # Deal potentials like cards, one per character in round-robin order
         for i, pot in enumerate(potentials):
             char = all_characters[i % n]
-            success, _ = _attempt(char, pot, expedition)
+            success, _ = _attempt(char, pot, expedition, system, engine)
             if success:
                 _award(char, pot, biome, expedition)
 
@@ -263,6 +243,8 @@ def run_expedition(expedition):
 
     biome = expedition.biome
     leader = expedition.leader
+    system = expedition.campaign.system
+    engine = get_engine(system)
 
     all_characters = [leader] + [
         p.character
@@ -279,17 +261,25 @@ def run_expedition(expedition):
 
     # Biome reagent pool grouped by rarity (Carve items excluded — no cluster dice)
     by_rarity = {"Common": [], "Uncommon": [], "Rare": []}
-    for reagent in biome.reagents.select_related("rarity", "category").filter(
+    biome_reagents = list(biome.reagents.select_related("rarity", "category").filter(
         category__uses_cluster_dice=True
-    ):
+    ))
+    for reagent in biome_reagents:
         rname = reagent.rarity.name
         if rname in by_rarity:
             by_rarity[rname].append(reagent)
 
+    stat_blocks = {
+        sb.reagent_id: sb
+        for sb in ReagentStatBlock.objects.filter(
+            system=system, reagent_id__in=[r.pk for r in biome_reagents],
+        )
+    }
+
     biome_display = biome.get_name_display()
 
     for _ in range(cycles):
-        _run_cycle(expedition, all_characters, by_rarity, biome, biome_display)
+        _run_cycle(expedition, all_characters, by_rarity, biome, biome_display, stat_blocks, system, engine)
 
     # Build a simple per-character found-item count for the success message
     from inventory.models import ReagentSample

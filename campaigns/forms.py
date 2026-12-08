@@ -4,7 +4,7 @@ from characters.models import Character
 from knowledge.models import CharacterReagentKnowledge
 from reagents.models import Biome, Reagent
 
-from .models import ApprovalStatus, Campaign, CampaignMembership, Expedition, GameRole
+from .models import ApprovalStatus, Campaign, CampaignMembership, Expedition, GameRole, GameSystem
 
 
 def _name_taken_for_owner(name, owner, exclude_pk=None):
@@ -32,6 +32,10 @@ class MembershipChoiceField(forms.ModelChoiceField):
 
 class CampaignCreateForm(forms.Form):
     name = forms.CharField(max_length=100, label="Campaign Name")
+    system = forms.ModelChoiceField(
+        queryset=GameSystem.objects.all(), label="RPG System",
+        help_text="Chosen once — cannot be changed after the campaign is created.",
+    )
     role = forms.ChoiceField(choices=GameRole.choices, label="Your Role")
     password = forms.CharField(
         required=False, widget=forms.PasswordInput(render_value=False),

@@ -19,13 +19,21 @@ class Command(BaseCommand):
         Category = apps.get_model("reagents", "Category")
         Rarity = apps.get_model("reagents", "Rarity")
         Reagent = apps.get_model("reagents", "Reagent")
+        ReagentStatBlock = apps.get_model("reagents", "ReagentStatBlock")
         Biome = apps.get_model("reagents", "Biome")
         PotionEffect = apps.get_model("reagents", "PotionEffect")
         PotionEffectLevel = apps.get_model("reagents", "PotionEffectLevel")
         User = apps.get_model("auth", "User")
         Campaign = apps.get_model("campaigns", "Campaign")
         CampaignMembership = apps.get_model("campaigns", "CampaignMembership")
+        GameSystem = apps.get_model("campaigns", "GameSystem")
+        SystemSkillBinding = apps.get_model("campaigns", "SystemSkillBinding")
+        SystemTraitBinding = apps.get_model("campaigns", "SystemTraitBinding")
         Character = apps.get_model("characters", "Character")
+        StatDefinition = apps.get_model("characters", "StatDefinition")
+        CharacterStat = apps.get_model("characters", "CharacterStat")
+        TraitDefinition = apps.get_model("characters", "TraitDefinition")
+        CharacterTrait = apps.get_model("characters", "CharacterTrait")
 
         if options["flush"]:
             self.stdout.write(self.style.WARNING("[!] Flushing tables..."))
@@ -50,7 +58,7 @@ class Command(BaseCommand):
 
             # Delete memberships first so the post_delete signal never fires
             # against an already-deleted campaign
-            _seed_usernames = ["Firefly", "Waterfall", "Airstriker", "Earthcrusher", "KingHeart"]
+            _seed_usernames = ["Firefly", "Waterfall", "Airstriker", "Earthcrusher", "KingHeart", "Stormcaller"]
             _seed_users_qs = User.objects.filter(username__in=_seed_usernames)
             CampaignMembership.objects.filter(user__in=_seed_users_qs).delete()
 
@@ -59,6 +67,14 @@ class Command(BaseCommand):
 
             # Users CASCADE-delete Characters
             _seed_users_qs.delete()
+
+            # GameSystem (and its StatDefinition/TraitDefinition/bindings)
+            # is NOT deleted here — unlike the seed users' own campaigns and
+            # characters, it's shared reference data that non-seed campaigns
+            # can depend on too (Campaign.system is PROTECT), so deleting it
+            # would be destructive beyond just the seed data. The seeding
+            # pass below re-applies it idempotently via update_or_create, so
+            # nothing needs a fresh slate here.
 
             # Reference data — safe to delete now that all dependents are gone
             PotionEffect.objects.all().delete()
@@ -99,6 +115,84 @@ class Command(BaseCommand):
             obj, created = Rarity.objects.update_or_create(name=r["name"], defaults={})
             rarities_by_name[obj.name] = obj
             self.stdout.write(f"{'[+]' if created else '[ok]'} Rarity: {obj.name}")
+
+        # ── D&D 4e GameSystem + its stat/trait definitions + role bindings ──
+        # Everything below in this block is pure seeding/plumbing — no new
+        # rules, DCs, or effects are decided here. To add a new system later:
+        # create its GameSystem row, its own StatDefinition/TraitDefinition
+        # rows, its own SystemSkillBinding/SystemTraitBinding rows, and a
+        # matching campaigns/rules_engines/<slug>.py module. Nothing else in
+        # this file needs to change for that.
+        dnd4e, _ = GameSystem.objects.update_or_create(
+            slug="dnd4e", defaults={"name": "D&D 4e", "basic_refine_dc": 14},
+        )
+        self.stdout.write(f"[ok] GameSystem: {dnd4e.name}")
+
+        # (field_key, display name, category, min_value, max_value, sort_order)
+        _ability_defs = [
+            ("strength", "Strength", "Ability Score", 1, 50, 0),
+            ("constitution", "Constitution", "Ability Score", 1, 50, 1),
+            ("dexterity", "Dexterity", "Ability Score", 1, 50, 2),
+            ("intelligence", "Intelligence", "Ability Score", 1, 50, 3),
+            ("wisdom", "Wisdom", "Ability Score", 1, 50, 4),
+            ("charisma", "Charisma", "Ability Score", 1, 50, 5),
+        ]
+        _skill_defs = [
+            ("alchemy_bonus", "Alchemy", "Skill", 0, 50, 10),
+            ("arcana_bonus", "Arcana", "Skill", 0, 50, 11),
+            ("dungeoneering_bonus", "Dungeoneering", "Skill", 0, 50, 12),
+            ("history_bonus", "History", "Skill", 0, 50, 13),
+            ("insight_bonus", "Insight", "Skill", 0, 50, 14),
+            ("nature_bonus", "Nature", "Skill", 0, 50, 15),
+            ("perception_bonus", "Perception", "Skill", 0, 50, 16),
+        ]
+        _trait_defs = [
+            ("has_darkvision", "Darkvision"),
+            ("has_lowlightvision", "Low-Light Vision"),
+            ("has_tremorsense", "Tremorsense"),
+        ]
+
+        stat_defs_by_field = {}
+        for field_key, name, category, min_value, max_value, sort_order in _ability_defs + _skill_defs:
+            slug = field_key.replace("_bonus", "")
+            obj, created = StatDefinition.objects.update_or_create(
+                system=dnd4e, slug=slug,
+                defaults={"name": name, "category": category, "min_value": min_value, "max_value": max_value, "sort_order": sort_order},
+            )
+            stat_defs_by_field[field_key] = obj
+            self.stdout.write(f"{'[+]' if created else '[ok]'} StatDefinition: {obj.name}")
+
+        trait_defs_by_field = {}
+        for field_key, name in _trait_defs:
+            slug = field_key.replace("has_", "")
+            obj, created = TraitDefinition.objects.update_or_create(
+                system=dnd4e, slug=slug, defaults={"name": name},
+            )
+            trait_defs_by_field[field_key] = obj
+            self.stdout.write(f"{'[+]' if created else '[ok]'} TraitDefinition: {obj.name}")
+
+        _skill_role_bindings = {
+            "primary_forage": "nature_bonus",
+            "assist_forage": "alchemy_bonus",
+            "perception": "perception_bonus",
+            "refine_ability": "intelligence",
+            "refine_skill": "alchemy_bonus",
+        }
+        for role, field_key in _skill_role_bindings.items():
+            SystemSkillBinding.objects.update_or_create(
+                system=dnd4e, role=role, defaults={"stat_definition": stat_defs_by_field[field_key]},
+            )
+
+        _trait_role_bindings = {
+            "detect_vibration": "has_tremorsense",
+            "darkvision": "has_darkvision",
+            "low_light_vision": "has_lowlightvision",
+        }
+        for role, field_key in _trait_role_bindings.items():
+            SystemTraitBinding.objects.update_or_create(
+                system=dnd4e, role=role, defaults={"trait_definition": trait_defs_by_field[field_key]},
+            )
+        self.stdout.write("[ok] SystemSkillBinding/SystemTraitBinding rows for D&D 4e")
 
         # This list contains the hard-coded information of every single reagent in the app.  Note that "Carve" type reagents do not have a search_dc or a cluster.
         # Whenever you want to add a new Reagent, follow these steps:
@@ -5815,8 +5909,6 @@ class Command(BaseCommand):
                     "upv": r["upv"],
                     "rpv": r["rpv"],
                     "description": r.get("description", ""),
-                    "search_dc": r.get("search_dc"),
-                    "refine_dc": r["refine_dc"],
                     "category": cat,
                     "rarity": rar,
                     "cluster_dice_count": dice_count,
@@ -5829,6 +5921,11 @@ class Command(BaseCommand):
 
             reagent.full_clean()
             reagent.save()
+
+            ReagentStatBlock.objects.update_or_create(
+                reagent=reagent, system=dnd4e,
+                defaults={"search_dc": r.get("search_dc"), "refine_dc": r["refine_dc"]},
+            )
 
             reagents_by_name[reagent.name] = reagent
             self.stdout.write(f"{'[+]' if created else '[ok]'} Reagent: {reagent.name}")
@@ -7296,7 +7393,7 @@ class Command(BaseCommand):
         for e in effects_seed:
             lvls = e["lvls"]
             effect, created = PotionEffect.objects.update_or_create(
-                name=e["name"],
+                system=dnd4e, name=e["name"],
                 defaults={},
             )
             for level_num, rules_text in lvls.items():
@@ -7408,13 +7505,11 @@ class Command(BaseCommand):
         created_campaigns = []  # list of lists, one per user
         created_characters = []  # list of lists, one per user
 
-        _char_field_defaults = {
-            "level", "strength", "constitution", "dexterity", "intelligence",
-            "wisdom", "charisma", "alchemy_bonus", "arcana_bonus",
-            "dungeoneering_bonus", "history_bonus", "insight_bonus",
-            "nature_bonus", "perception_bonus",
-            "has_darkvision", "has_lowlightvision", "has_tremorsense",
-        }
+        # Every character gets a CharacterStat row for every StatDefinition,
+        # not just the ones its seed dict mentions — matching the old model
+        # fields' defaults (10 for abilities, 0 for skills) for whichever
+        # ones a given character's dict omits.
+        _ability_field_keys = {"strength", "constitution", "dexterity", "intelligence", "wisdom", "charisma"}
 
         for udata in _user_seed:
             user, created = User.objects.get_or_create(username=udata["username"])
@@ -7429,7 +7524,7 @@ class Command(BaseCommand):
                 campaign, created = Campaign.objects.get_or_create(
                     billing_owner=user,
                     name=cdata["name"],
-                    defaults={"password": cdata["password"]},
+                    defaults={"password": cdata["password"], "system": dnd4e},
                 )
                 CampaignMembership.objects.get_or_create(
                     user=user,
@@ -7443,12 +7538,20 @@ class Command(BaseCommand):
             # Characters (initially no campaign)
             user_chars = []
             for chdata in udata["characters"]:
-                char_defaults = {k: v for k, v in chdata.items() if k != "name" and k in _char_field_defaults}
                 char, created = Character.objects.get_or_create(
                     owner=user,
                     name=chdata["name"],
-                    defaults=char_defaults,
+                    defaults={"level": chdata.get("level", 1)},
                 )
+                for field_key, stat_def in stat_defs_by_field.items():
+                    default_value = 10 if field_key in _ability_field_keys else 0
+                    CharacterStat.objects.update_or_create(
+                        character=char, stat_definition=stat_def,
+                        defaults={"value": chdata.get(field_key, default_value)},
+                    )
+                for field_key, trait_def in trait_defs_by_field.items():
+                    if chdata.get(field_key):
+                        CharacterTrait.objects.get_or_create(character=char, trait_definition=trait_def)
                 user_chars.append(char)
                 self.stdout.write(f"{'[+]' if created else '[ok]'}   Character: {char.name}")
             created_characters.append(user_chars)
@@ -7463,7 +7566,8 @@ class Command(BaseCommand):
                 # Assign character to the campaign if not already there
                 if char.campaign_id != target_campaign.pk:
                     char.campaign = target_campaign
-                    char.save(update_fields=["campaign"])
+                    char.system = target_campaign.system
+                    char.save(update_fields=["campaign", "system"])
 
                 # Ensure the character's owner has a membership in the target campaign
                 CampaignMembership.objects.get_or_create(
@@ -7471,6 +7575,195 @@ class Command(BaseCommand):
                     campaign=target_campaign,
                     defaults={"role": "player", "is_owner": False},
                 )
+
+        # ═══════════════════════════════════════════════════════════════════
+        # D&D 5e SCAFFOLD — placeholder data, ready for you to fill in later.
+        #
+        # Every numeric value here is 10. Effects are named "Effect 1"/
+        # "Effect 2"/... with a lorem-ipsum first line as rules text, and
+        # every effect's reagent list contains only "Aberrplant" as a
+        # stand-in. Ability names are real (Strength, Dexterity, etc. — true
+        # of 5e regardless of how you balance anything), but the 7 skill
+        # slots and 3 trait slots are generic placeholders ("Skill 1".."Skill
+        # 7", "Trait 1".."Trait 3") since 5e's real skill list — and which
+        # skills matter for this app's foraging/refining roles — is a design
+        # decision left for you. The role bindings below mirror 4e's
+        # structural shape (3 distinct skills covering 5 roles, with one
+        # skill doing double duty for ASSIST_FORAGE and REFINE_SKILL, same as
+        # Alchemy does in 4e) purely as an arbitrary, easily-changed starting
+        # point — reassign them once you've decided the real 5e skill list.
+        #
+        # category_seed / rarity_seed / biome_seed / reagent_seed above are
+        # NOT duplicated here — they're shared across every system already,
+        # and reagents_by_name (built from reagent_seed) is reused directly.
+        # ═══════════════════════════════════════════════════════════════════
+
+        dnd5e, _ = GameSystem.objects.update_or_create(
+            slug="dnd5e", defaults={"name": "D&D 5e", "basic_refine_dc": 10},
+        )
+        self.stdout.write(f"[ok] GameSystem: {dnd5e.name}")
+
+        _dnd5e_ability_defs = [
+            ("strength", "Strength", "Ability Score", 1, 50, 0),
+            ("dexterity", "Dexterity", "Ability Score", 1, 50, 1),
+            ("constitution", "Constitution", "Ability Score", 1, 50, 2),
+            ("intelligence", "Intelligence", "Ability Score", 1, 50, 3),
+            ("wisdom", "Wisdom", "Ability Score", 1, 50, 4),
+            ("charisma", "Charisma", "Ability Score", 1, 50, 5),
+        ]
+        _dnd5e_skill_defs = [
+            ("skill_1", "Skill 1", "Skill", 0, 50, 10),
+            ("skill_2", "Skill 2", "Skill", 0, 50, 11),
+            ("skill_3", "Skill 3", "Skill", 0, 50, 12),
+            ("skill_4", "Skill 4", "Skill", 0, 50, 13),
+            ("skill_5", "Skill 5", "Skill", 0, 50, 14),
+            ("skill_6", "Skill 6", "Skill", 0, 50, 15),
+            ("skill_7", "Skill 7", "Skill", 0, 50, 16),
+        ]
+        _dnd5e_trait_defs = [
+            ("trait_1", "Trait 1"),
+            ("trait_2", "Trait 2"),
+            ("trait_3", "Trait 3"),
+        ]
+
+        dnd5e_stat_defs_by_key = {}
+        for field_key, name, category, min_value, max_value, sort_order in _dnd5e_ability_defs + _dnd5e_skill_defs:
+            obj, created = StatDefinition.objects.update_or_create(
+                system=dnd5e, slug=field_key,
+                defaults={
+                    "name": name, "category": category,
+                    "min_value": min_value, "max_value": max_value, "sort_order": sort_order,
+                },
+            )
+            dnd5e_stat_defs_by_key[field_key] = obj
+            self.stdout.write(f"{'[+]' if created else '[ok]'} StatDefinition: {obj.name} (D&D 5e)")
+
+        dnd5e_trait_defs_by_key = {}
+        for field_key, name in _dnd5e_trait_defs:
+            obj, created = TraitDefinition.objects.update_or_create(
+                system=dnd5e, slug=field_key, defaults={"name": name},
+            )
+            dnd5e_trait_defs_by_key[field_key] = obj
+            self.stdout.write(f"{'[+]' if created else '[ok]'} TraitDefinition: {obj.name} (D&D 5e)")
+
+        _dnd5e_skill_role_bindings = {
+            "primary_forage": "skill_1",
+            "assist_forage": "skill_2",
+            "perception": "skill_3",
+            "refine_ability": "intelligence",
+            "refine_skill": "skill_2",
+        }
+        for role, field_key in _dnd5e_skill_role_bindings.items():
+            SystemSkillBinding.objects.update_or_create(
+                system=dnd5e, role=role, defaults={"stat_definition": dnd5e_stat_defs_by_key[field_key]},
+            )
+
+        _dnd5e_trait_role_bindings = {
+            "detect_vibration": "trait_1",
+            "darkvision": "trait_2",
+            "low_light_vision": "trait_3",
+        }
+        for role, field_key in _dnd5e_trait_role_bindings.items():
+            SystemTraitBinding.objects.update_or_create(
+                system=dnd5e, role=role, defaults={"trait_definition": dnd5e_trait_defs_by_key[field_key]},
+            )
+        self.stdout.write("[ok] SystemSkillBinding/SystemTraitBinding rows for D&D 5e")
+
+        # ── D&D 5e reagent DCs ──────────────────────────────────────────────
+        # One placeholder entry. Add more names from reagents_by_name (built
+        # above from the shared reagent_seed) as you balance them for 5e.
+        dnd5e_reagent_dcs = {
+            "Aberrplant": {"search_dc": 10, "refine_dc": 10},
+        }
+        for name, dc in dnd5e_reagent_dcs.items():
+            ReagentStatBlock.objects.update_or_create(
+                reagent=reagents_by_name[name], system=dnd5e, defaults=dc,
+            )
+            self.stdout.write(f"[ok] ReagentStatBlock: {name} (D&D 5e)")
+
+        # ── D&D 5e potion effects ───────────────────────────────────────────
+        # Shape mirrors effects_seed above. "lvls" keys are potion potency
+        # levels 1-10; rules_text is a lorem-ipsum placeholder throughout.
+        _lorem_first_line = "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
+        dnd5e_effects_seed = [
+            {
+                "name": "Effect 1",
+                "lvls": {lvl: _lorem_first_line for lvl in range(1, 11)},
+                "reagents": ["Aberrplant"],
+            },
+            {
+                "name": "Effect 2",
+                "lvls": {lvl: _lorem_first_line for lvl in range(1, 11)},
+                "reagents": ["Aberrplant"],
+            },
+            {
+                "name": "Effect 3",
+                "lvls": {lvl: _lorem_first_line for lvl in range(1, 11)},
+                "reagents": ["Aberrplant"],
+            },
+        ]
+        for e in dnd5e_effects_seed:
+            effect, created = PotionEffect.objects.update_or_create(
+                system=dnd5e, name=e["name"],
+                defaults={},
+            )
+            for level_num, rules_text in e["lvls"].items():
+                PotionEffectLevel.objects.update_or_create(
+                    potion_effect=effect,
+                    level=level_num,
+                    defaults={"rules_text": rules_text},
+                )
+            reagent_names = [n for n in e["reagents"] if n]
+            missing = [n for n in reagent_names if n not in reagents_by_name]
+            if missing:
+                raise ValueError(f"PotionEffect '{e['name']}' references missing reagents: {missing}")
+
+            effect.reagents.set([reagents_by_name[n] for n in reagent_names])
+
+            self.stdout.write(f"{'[+]' if created else '[ok]'} PotionEffect: {effect.name} (D&D 5e)")
+
+        # ── D&D 5e test user/campaigns/characters ──────────────────────────
+        # Mirrors the 4e "Pass 1" block above, scaled down to one user with
+        # one password-protected campaign and a couple of pre-assigned
+        # characters, purely so there's a 5e campaign to click into and test
+        # against (expeditions, refining, etc.) without hand-building one
+        # first. Stats are left at their placeholder defaults (10 for
+        # abilities, 0 for skills) since the real 5e skill list hasn't been
+        # decided yet.
+        dnd5e_user, created = User.objects.get_or_create(username="Stormcaller")
+        dnd5e_user.set_password("giraffe")
+        dnd5e_user.save(update_fields=["password"])
+        self.stdout.write(f"{'[+]' if created else '[ok]'} User: {dnd5e_user.username}")
+
+        dnd5e_campaigns = []
+        for cname, cpw in [("Shattered Coast", _GIRAFFE_PW), ("Hollow Reach", None)]:
+            campaign, created = Campaign.objects.get_or_create(
+                billing_owner=dnd5e_user, name=cname,
+                defaults={"password": cpw, "system": dnd5e},
+            )
+            CampaignMembership.objects.get_or_create(
+                user=dnd5e_user, campaign=campaign,
+                defaults={"role": "gm", "is_owner": True},
+            )
+            dnd5e_campaigns.append(campaign)
+            self.stdout.write(f"{'[+]' if created else '[ok]'}   Campaign: {campaign.name}")
+
+        for chname in ["Sable", "Thorne", "Vess"]:
+            char, created = Character.objects.get_or_create(
+                owner=dnd5e_user, name=chname,
+                defaults={"level": 1, "campaign": dnd5e_campaigns[0], "system": dnd5e},
+            )
+            if char.campaign_id != dnd5e_campaigns[0].pk:
+                char.campaign = dnd5e_campaigns[0]
+                char.system = dnd5e
+                char.save(update_fields=["campaign", "system"])
+            for field_key, stat_def in dnd5e_stat_defs_by_key.items():
+                default_value = 10 if field_key in _ability_field_keys else 0
+                CharacterStat.objects.update_or_create(
+                    character=char, stat_definition=stat_def,
+                    defaults={"value": default_value},
+                )
+            self.stdout.write(f"{'[+]' if created else '[ok]'}   Character: {char.name}")
 
         self.stdout.write(self.style.SUCCESS("[ok] Seeding complete."))
 
